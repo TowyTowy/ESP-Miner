@@ -62,6 +62,7 @@ static lv_obj_t *mining_scriptsig_label;
 
 static lv_obj_t *firmware_update_scr_filename_label;
 static lv_obj_t *firmware_update_scr_status_label;
+static lv_obj_t *firmware_update_scr_hint_label;
 
 static lv_obj_t *connection_wifi_status_label;
 
@@ -229,6 +230,11 @@ static lv_obj_t * create_scr_firmware() {
     firmware_update_scr_filename_label = lv_label_create(scr);
 
     firmware_update_scr_status_label = lv_label_create(scr);
+
+    // #764: only shown when a firmware update error can be cleared with the boot button
+    firmware_update_scr_hint_label = lv_label_create(scr);
+    lv_label_set_text(firmware_update_scr_hint_label, "Press to clear");
+    lv_obj_add_flag(firmware_update_scr_hint_label, LV_OBJ_FLAG_HIDDEN);
 
     return scr;
 }
@@ -474,6 +480,9 @@ static void screen_update_cb(lv_timer_t * timer)
         if (strcmp(module->firmware_update_status, lv_label_get_text(firmware_update_scr_status_label)) != 0) {
             lv_label_set_text(firmware_update_scr_status_label, module->firmware_update_status);
         }
+        if (module->is_firmware_update_error == lv_obj_has_flag(firmware_update_scr_hint_label, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_flag(firmware_update_scr_hint_label, LV_OBJ_FLAG_HIDDEN, !module->is_firmware_update_error);
+        }
         screen_show(SCR_FIRMWARE);
         return;
     }
@@ -651,6 +660,13 @@ static void screen_update_cb(lv_timer_t * timer)
 
 void screen_button_press() 
 {
+    // #764: a non-fatal firmware update error is showing; the button dismisses it
+    if (GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update_error) {
+        GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update = false;
+        GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update_error = false;
+        return;
+    }
+
     if (GLOBAL_STATE->SYSTEM_MODULE.identify_mode_time_ms > 0) {
         GLOBAL_STATE->SYSTEM_MODULE.identify_mode_time_ms = 0;
     } else {

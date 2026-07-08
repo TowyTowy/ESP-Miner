@@ -1236,6 +1236,18 @@ static esp_err_t GET_scoreboard(httpd_req_t * req)
     return res;
 }
 
+// #764: Report a non-fatal firmware update failure. Keep the update screen up
+// (is_firmware_update) but mark it as an error so the user can dismiss it with the boot
+// button (see screen_button_press) instead of rebooting. `status` is the short on-screen
+// label; `message` is the full error returned over HTTP.
+static esp_err_t firmware_update_error(httpd_req_t * req, httpd_err_code_t error, const char * status, const char * message)
+{
+    snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "%s", status);
+    GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update = true;
+    GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update_error = true;
+    return httpd_resp_send_err(req, error, message);
+}
+
 esp_err_t POST_WWW_update(httpd_req_t * req)
 {
     if (is_network_allowed(req) != ESP_OK) {
@@ -1251,6 +1263,7 @@ esp_err_t POST_WWW_update(httpd_req_t * req)
     }
 
     GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update = true;
+    GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update_error = false;
     snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_filename, 20, "www.bin");
     snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Starting...");
 
@@ -1260,14 +1273,12 @@ esp_err_t POST_WWW_update(httpd_req_t * req)
     const esp_partition_t * www_partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "www");
     if (www_partition == NULL) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "WWW partition not found");
-        return ESP_OK;
+        return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No WWW partition", "WWW partition not found");
     }
 
     // Don't attempt to write more than what can be stored in the partition
     if (remaining > www_partition->size) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "File provided is too large for device");
-        return ESP_OK;
+        return firmware_update_error(req, HTTPD_400_BAD_REQUEST, "File too large", "File provided is too large for device");
     }
 
     // Erase the entire www partition before writing, in chunks to prevent WDT timeout
@@ -1285,15 +1296,11 @@ esp_err_t POST_WWW_update(httpd_req_t * req)
         if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) {
             continue;
         } else if (recv_len <= 0) {
-            snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Protocol Error");
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Protocol Error");
-            return ESP_OK;
+            return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Protocol Error", "Protocol Error");
         }
 
         if (esp_partition_write(www_partition, www_partition->size - remaining, (const void *) buf, recv_len) != ESP_OK) {
-            snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Write Error");
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write Error");
-            return ESP_OK;
+            return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write Error", "Write Error");
         }
 
 
@@ -1335,6 +1342,7 @@ esp_err_t POST_OTA_update(httpd_req_t * req)
     }
     
     GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update = true;
+    GLOBAL_STATE->SYSTEM_MODULE.is_firmware_update_error = false;
     snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_filename, 20, "esp-miner.bin");
     snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Starting...");
 
@@ -1355,17 +1363,13 @@ esp_err_t POST_OTA_update(httpd_req_t * req)
 
             // Serious Error: Abort OTA
         } else if (recv_len <= 0) {
-            snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Protocol Error");
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Protocol Error");
-            return ESP_OK;
+            return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Protocol Error", "Protocol Error");
         }
 
         // Successful Upload: Flash firmware chunk
         if (esp_ota_write(ota_handle, (const void *) buf, recv_len) != ESP_OK) {
             esp_ota_abort(ota_handle);
-            snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Write Error");
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write Error");
-            return ESP_OK;
+            return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write Error", "Write Error");
         }
 
         uint8_t percentage = 100 - ((remaining * 100 / req->content_len));
@@ -1382,9 +1386,7 @@ esp_err_t POST_OTA_update(httpd_req_t * req)
 
     // Validate and switch to new OTA image and reboot
     if (esp_ota_end(ota_handle) != ESP_OK || esp_ota_set_boot_partition(ota_partition) != ESP_OK) {
-        snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Validation Error");
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Validation / Activation Error");
-        return ESP_OK;
+        return firmware_update_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Validation Error", "Validation / Activation Error");
     }
 
     snprintf(GLOBAL_STATE->SYSTEM_MODULE.firmware_update_status, 20, "Rebooting...");

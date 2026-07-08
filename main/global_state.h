@@ -105,6 +105,7 @@ typedef struct
     uint32_t lastClockSync;
     bool is_screen_active;
     bool is_firmware_update;
+    bool is_firmware_update_error; // #764: non-fatal OTA error, clearable via boot button
     char firmware_update_filename[20];
     char firmware_update_status[20];
     bool hardware_fault;
